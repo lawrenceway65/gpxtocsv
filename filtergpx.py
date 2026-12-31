@@ -20,7 +20,6 @@ import json
 import requests
 import re
 import io
-import garmincredential
 import config
 from garminconnect import (
     Garmin,
@@ -43,7 +42,7 @@ split_csv_header = 'Date,Time,Split Time,Split Distance,Total Time,Total Distanc
 split_csv_format_string = '%s,%s,%.0f,%s,%.0f,%.2f,%02d:%02d\n'
 
 gpx_csv_header = 'Date,Time,Incr Time,Incr Distance,Total Distance,Speed(m/s)\n'
-gpx_csv_format_string = '%s,%f,%f,%f,%f\n'
+gpx_csv_format_string = '%s,%f,%f,%f,%s\n'
 
 metadata_csv_name_format_string = '%sImport%sProcessGPX.csv'
 metadata_csv_header = 'Date,Time,Activity,Garmin ID,Distance,Duration,Location\n'
@@ -91,6 +90,12 @@ class State:
             logfile.write('%s\t%s\n' % (datetime.now().strftime("%d-%m-%Y %H:%M:%S"), self.status))
 
 
+def csv_duration(duration):
+    """Keep the comma in a multi-day timedelta inside one CSV field."""
+    text = str(duration)
+    return f'"{text}"' if ',' in text else text
+
+
 class MetadataCSV:
     """Manages metadata csv.
     File is only created if there is something to write.
@@ -125,7 +130,7 @@ class MetadataCSV:
                                                              activity_type,
                                                              activity_id,
                                                              track.track_distance,
-                                                             track.last_point.time - track.start_point.time,
+                                                             csv_duration(track.last_point.time - track.start_point.time),
                                                              track.get_locality_string()))
         self.file.write(s)
         self.lines_written += 1
@@ -214,12 +219,12 @@ class Splits:
         self.split_distance += distance
         if self.split_distance >= SPLIT:
             split_time = point.time - self.start_point.time
-            pace = get_pace(split_time.seconds, self.split_distance)
+            pace = get_pace(split_time.total_seconds(), self.split_distance)
             # Pace output as decimal minutes and MM:SS
             self.csv_data += split_csv_format_string % (time.strftime('%Y-%m-%d, %H:%M:%S', time.localtime(point.time.timestamp())),
-                                                        split_time,
+                                                        csv_duration(split_time),
                                                         self.split_distance,
-                                                        point.time - self.track_start_time,
+                                                        csv_duration(point.time - self.track_start_time),
                                                         total_distance,
                                                         pace,
                                                         int(pace),
@@ -253,13 +258,14 @@ class GPXcsv:
     def process_point(self, point, incremental_distance):
         """Increment distance, if complete split, write csv data and reset for next split"""
         self.total_distance += incremental_distance
-        incremental_time = point.time - self.prev_point.time
-        # Pace output as decimal minutes and MM:SS
+        incremental_time = (point.time - self.prev_point.time).total_seconds()
+        # Keep the point and its distance even when speed is undefined.
+        speed = f"{incremental_distance / incremental_time:.6f}" if incremental_time > 0 else ""
         self.csv_data += gpx_csv_format_string % (time.strftime('%Y-%m-%d, %H:%M:%S', time.localtime(point.time.timestamp())),
-                                                    incremental_time.seconds,
+                                                    incremental_time,
                                                     incremental_distance,
                                                     self.total_distance,
-                                                    incremental_distance / incremental_time.seconds)
+                                                    speed)
         self.prev_point = point
 
         return
@@ -319,7 +325,7 @@ def get_activity_type(track):
     :type track: TrackData
     """
     time = track.last_point.time - track.start_point.time
-    pace = get_pace(time.seconds, track.track_distance)
+    pace = get_pace(time.total_seconds(), track.track_distance)
     if pace > 12:
         activity = 'Hike'
     elif pace > 7:
@@ -432,6 +438,7 @@ def process_gpx(activity_id, gpx_xml):
 metadata_csv = MetadataCSV()
 
 if __name__ == "__main__":
+    import garmincredential
     # Don't necessarily want to download everything
     max_activities = config.max_activities
     activities_saved = 0
